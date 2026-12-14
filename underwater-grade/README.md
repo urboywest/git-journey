@@ -16,7 +16,7 @@ Safeguards against the usual failures of automatic underwater correction:
   (water has neither), so sunlit sand doesn't turn into blue patches.
 - Haze removal skips bright, close sand (surviving red means a short water path). Otherwise it strips
   the blue and leaves orange blotches.
-- Where the camera blew out green, highlights can only go wrong toward pink or lavender. Those pixels take
+- Where the camera blew out green, highlights can only go wrong toward pink, lavender or blue-violet. Those pixels take
   their color from nearby unclipped sand.
 ```
 pip install -r requirements.txt

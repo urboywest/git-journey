@@ -32,7 +32,7 @@ P0 = dict(
     dn_r=0.004, dn_eps=0.0004, dn_amt=1.0,
     wm_lo=0.84, wm_hi=0.97,              # soft open-water mask from raw B/G (water ~0.9-1.1, sand ~0.7-0.85)
     water_min_frac=0.03, ref_p=5.0, ref_mode='bright', ref_q=60,                 # need this much open water to estimate the veil colour
-    up_h=0.12, up_floor=0.3, wm_eps=4e-4, wm_r0=0.18, wm_r1=0.30, wm_t0=0.015, wm_t1=0.03,
+    up_h=0.12, up_floor=0.3, wm_eps=4e-4, wm_r0=0.18, wm_r1=0.30, isl_top=0.03, isl_area=0.02, wm_t0=0.015, wm_t1=0.03,
     water_dn=0.0035,
     dehaze=0.85, t_min=0.55, dh_red_t=0.92, dh_red0=0.06, dh_red1=0.16, dh_bright0=0.80, dh_bright1=0.88, dh_r=0.012, dh_water_keep=1.0,
     aR=0.75, aB=0.25, rg0=0.30, rg_k=2.5, rg_min=0.35, water_red=0.6,
@@ -42,9 +42,9 @@ P0 = dict(
     curve_out=(0.0, 0.06, 0.24, 0.50, 0.69, 0.81, 0.89, 0.975),
     water_target=238.0, water_ct=0.085, water_mix=0.75, water_L=0.93,
     pop_warm=0.9, pop_purple=0.3, pop_cmin=0.012, pop_cmax=0.20,
-    vib=0.20, sat=1.0, haze_guard=0.85, ab_dn=0.7, ab_dn_r=0.0025, ab_dn_eps=1e-3,
+    vib=0.20, sat=1.0, haze_guard=0.85, far_r0=0.02, far_r1=0.08, ab_dn=0.7, ab_dn_r=0.0025, ab_dn_eps=1e-3,
     clarity=0.45, clarity_r=0.018, detail=0.15,
-    clipG=0.97, prop_k=0.8, clip_hue=325.0, clip_kill=1.0, video_wb_band=0.35,
+    clipG=0.97, prop_k=0.8, clip_hue=305.0, clip_sig=55.0, clip_kill=1.0, video_wb_band=0.35,
     vignette=0.10,
 )
 
@@ -82,6 +82,12 @@ def water_mask(x,P,bgw=None):
     near=cv2.GaussianBlur(near,(0,0),r/2)
     clip=smoothstep(0.95,0.985,Gb)*(1-smoothstep(0.006,0.014,tex))*near*(1-notw)
     c=np.maximum(c,(clip*smoothstep(lo-0.06,hi-0.06,bg)).astype(np.float32))
+    # open water is big or reaches the top of the frame; a small island inside the reef is blown-out sand
+    n,lab,st,_=cv2.connectedComponentsWithStats((c>0.5).astype(np.uint8),connectivity=8)
+    isl=[j for j in range(1,n) if st[j,1]>P['isl_top']*h and st[j,4]<P['isl_area']*h*w]
+    if isl:
+        rr=max(2,int(0.01*w)); drop=cv2.dilate(np.isin(lab,isl).astype(np.uint8),cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(4*rr+1,4*rr+1)))
+        c=c*(1-np.clip(2*cv2.GaussianBlur(drop.astype(np.float32),(0,0),rr),0,1))
     k=max(2,int(P['up_h']*h)); cs=np.vstack([np.zeros((1,w),np.float32),np.cumsum(c,0)])
     y=np.arange(h); y0=np.maximum(y-k,0); n=np.maximum(y-y0,1)
     up=(cs[y]-cs[y0])/n[:,None]; up[0]=c[0]
@@ -220,23 +226,28 @@ def grade(img_u8,cal,P=P0):
     # clipped green: the sensor lost green, so these pixels can only err toward magenta/pink (green deficit).
     # Remove that error (hue-selective, so a blown-out yellow coral stays yellow) and fill with the colour of
     # bright, near-neutral, unclipped neighbours (sand stays sand; nothing bleeds in from colourful objects).
-    # (the error lands between violet and pink, ~300-345 deg, depending on how much blue survived)
-    ck=clipm*(1-wv)*np.exp(-0.5*(huedist(h,P['clip_hue'])/50.0)**2)
+    # (the error lands anywhere from blue-violet to pink, ~270-345 deg, depending on how much blue survived)
+    ck=clipm*(1-wv)*np.exp(-0.5*(huedist(h,P['clip_hue'])/P['clip_sig'])**2)
     if P['prop_k']>0:
         sm=(W//4,H//4); vw=(1-clipm)*smoothstep(0.45,0.62,L)*(1-smoothstep(0.03,0.07,C))
         valid=cv2.resize(vw,sm,interpolation=cv2.INTER_AREA)
         sa=cv2.resize(a*vw,sm,interpolation=cv2.INTER_AREA); sb=cv2.resize(b*vw,sm,interpolation=cv2.INTER_AREA)
         sg=W/120; bv=cv2.GaussianBlur(valid,(0,0),sg)
         fa=cv2.GaussianBlur(sa,(0,0),sg)/(bv+1e-4); fb=cv2.GaussianBlur(sb,(0,0),sg)/(bv+1e-4); conf=smoothstep(0.03,0.25,bv)
-        fa=cv2.resize(fa*conf,(W,H)); fb=cv2.resize(fb*conf,(W,H))
+        # donors just below the clip point carry the same (smaller) error: drop any fill tint in that direction
+        fw=1-np.exp(-0.5*(huedist(np.degrees(np.arctan2(fb,fa))%360,P['clip_hue'])/P['clip_sig'])**2)
+        fa=cv2.resize(fa*conf*fw,(W,H)); fb=cv2.resize(fb*conf*fw,(W,H))
     else: fa=fb=0
     kk=P['clip_kill']*ck; a=a*(1-kk)+kk*P['prop_k']*fa; b=b*(1-kk)+kk*P['prop_k']*fb
     C=np.hypot(a,b); h=np.degrees(np.arctan2(b,a))%360
     # haze guard: pale violet can only come from rebuilt red on top of blue veil (distant sand / water edge);
     # turn it toward the water blue. Real purple sponges and fans are darker and more saturated, so they are spared.
     near=smoothstep(0.02,0.15,cv2.GaussianBlur(wm,(0,0),W/25))          # close to open water / far haze
+    # far haze with no open water in frame (camera tilted down): no red left at all = long water path
+    AR=float(l2s(np.array(cal['A'][0]))) if cal.get('A') is not None else 0.0
+    far=1-smoothstep(P['far_r0'],P['far_r1'],cv2.GaussianBlur(x[...,0],(0,0),max(1.0,W/240))-AR)
     pg=np.exp(-0.5*(huedist(h,315.0)/38.0)**2)*P['haze_guard']*(1-clipm)*np.maximum(
-        smoothstep(0.55,0.72,L)*(1-smoothstep(0.05,0.09,C))*near,           # pale violet near the water
+        smoothstep(0.55,0.72,L)*(1-smoothstep(0.05,0.09,C))*np.maximum(near,far),  # pale violet: water edge / far haze
         near*smoothstep(0.40,0.55,L)*(1-smoothstep(0.12,0.18,C)))           # violet blotches in the haze band
     h=h-pg*huedist(h,P['water_target']+5)
     # reef pop: warm hues (sponges, coral, fish) and purples (sponges, sea fans); spare neutrals and already-vivid colour
