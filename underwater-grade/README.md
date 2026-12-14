@@ -29,6 +29,15 @@ python3 sound.py input.mp4 out_dir/     # writes mix_score.wav, mix_natural.wav 
 Master to -16 LUFS with ffmpeg `loudnorm` (two-pass) and mux with `-c:v copy`.
 Chord and bell timings in `sound.py` are set for this clip; adjust them for new footage.
 
+## Stabilization (`stabilize.py`)
+Feature tracking (contrast-boosted for murky water) + RANSAC to ignore moving divers/particles,
+then a bounded smooth camera path: removes hand shake (>~1.5 Hz) and roll, keeps deliberate pans,
+never exceeds the crop margin (no black edges).
+```
+python3 stabilize.py graded.mp4 stabilized.mp4 '{"zoom":1.14,"sigma":4}'
+```
+`zoom` is the crop (1.14 = 14%): more crop = steadier but softer. Audio is passed through untouched.
+
 ## Notes
 - `render.py` assumes 1280x720 @ 60fps; change `W, H, FPS` at the top for other sources.
 - Tuned for one clip. Expect to adjust `sand_raw`, `mR/mG/mB` and `black_cap` for different water/cameras.
