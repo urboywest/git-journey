@@ -1,7 +1,37 @@
 # underwater-grade
 
-Color-grades green/murky underwater phone and action-cam footage (built for a 720p60 dive clip).
+Color-grades green/murky underwater phone and action-cam footage and photos.
 Requires `ffmpeg` on PATH.
+
+## v2: `reef.py`, self-calibrating, for photos and video
+Each image or frame measures itself, so no per-clip tuning is needed. In order, it:
+1. Removes the water veil in raw linear light. The veil color comes from the open water in the shot.
+2. Rebuilds red from green.
+3. White-balances on the bright seafloor.
+4. Turns open water a clean ocean blue.
+5. Adds a selective chroma boost for coral, sponge and fish hues ("reef pop").
+
+Safeguards against the usual failures of automatic underwater correction:
+- Open water vs. sand: water must have open water above it, and bright sand still shows red and texture
+  (water has neither), so sunlit sand doesn't turn into blue patches.
+- Haze removal skips bright, close sand (surviving red means a short water path). Otherwise it strips
+  the blue and leaves orange blotches.
+- Where the camera blew out green, highlights can only go wrong toward pink or lavender. Those pixels take
+  their color from nearby unclipped sand.
+```
+pip install -r requirements.txt
+python3 grade_photos.py out/ dive1/*.jpg                 # one call per dive: the set shares a color baseline
+python3 grade_video.py clip.mov clip_graded.mp4          # grade + stabilize, audio copied untouched
+python3 grade_video.py clip.mov out.mp4 '{"stabilize": false}'
+python3 grade_video.py clip.mov out.mp4 '{"bad": [[166,183]], "bad_y": 1008}'   # keep corrupt rows out of frame
+```
+Video: the calibration is computed per frame, then smoothed over time, so there's no pumping or flicker.
+Any resolution and frame rate work. Speed is about 1 s per 1080p frame on 4 cores.
+
+What it can't do: when the camera recorded no red at all (common past ~10 m), red is rebuilt from green.
+The result is plausible, not measured. Reds and oranges pop most in close-ups, where real red survived.
+
+## v1 (the scripts below): hand-tuned for one 720p clip
 
 ## What it does
 - Rebuilds the missing red channel from green, white-balances on sand
