@@ -18,6 +18,17 @@ python3 render.py grade.py input.mp4 params.npz out.mp4   # ~4 min for 35s of 72
 ```
 Tune the look via `DEFAULT` in `grade.py` (or pass a JSON override as the last argument).
 
+## Sound (`sound.py`)
+Builds a documentary-style soundtrack from the clip's own audio:
+- tracks the diver's exhales and triggers physically-modelled bubbles (Minnaert resonance) in sync
+- low ocean ambience bed, cleaned original audio underneath
+- original ambient score (D major / Lydian pads + bell motif), synthetic hall reverb
+```
+python3 sound.py input.mp4 out_dir/     # writes mix_score.wav, mix_natural.wav + stems
+```
+Master to -16 LUFS with ffmpeg `loudnorm` (two-pass) and mux with `-c:v copy`.
+Chord and bell timings in `sound.py` are set for this clip; adjust them for new footage.
+
 ## Notes
 - `render.py` assumes 1280x720 @ 60fps; change `W, H, FPS` at the top for other sources.
 - Tuned for one clip. Expect to adjust `sand_raw`, `mR/mG/mB` and `black_cap` for different water/cameras.
