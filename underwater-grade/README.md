@@ -38,6 +38,9 @@ but strange in motion: rock goes bleached gray and the water looks like a painte
 It also rebuilds blown-out green from the blue that survived there (`hl_rec`), using the green/blue
 ratio of the same surface just outside the blown area. Without this, a blown-out yellow coral comes out
 with flat gray blotches. Areas where blue is blown out too, and open water, are left alone.
+Video decides "open water vs. distant hazy reef" over neighboring frames (about 0.1 s), then snaps the result to
+each frame's own edges. That's a close call that can flip from frame to frame, and because the water is graded
+deeper than the haze, a flip shows up as a pulse.
 Any of these can be overridden: `'{"grade": {"exposure": 1.0}}'`.
 
 What it can't do: when the camera recorded no red at all (common past ~10 m), red is rebuilt from green.

@@ -59,10 +59,14 @@ def water_bg(x):
     G=x[...,1]; bg=x[...,2]/np.maximum(G,1e-3); m=G>0.4
     return float(np.percentile(bg[m],92)) if m.sum()>100 else 1.0
 
-def water_mask(x,P,bgw=None):
+def water_mask(x,P,bgw=None,m_in=None):
     """soft open-water mask. Colour alone confuses far sand with water, so require open water *above* as well:
     sand patches inside the reef have reef directly above them, real open water has more water above."""
-    H,W=x.shape[:2]; s=min(1.0,480/W); xs=cv2.resize(x,(int(W*s),int(H*s)),interpolation=cv2.INTER_AREA) if s<1 else x
+    H,W=x.shape[:2]
+    if m_in is not None:   # video: the mask was decided over neighbouring frames; only snap it to this frame's edges
+        g=(0.5*x[...,1]+0.5*x[...,2]).astype(np.float32)
+        return np.clip(guided(g,m_in.astype(np.float32),max(3,W//160),P['wm_eps']),0,1)
+    s=min(1.0,480/W); xs=cv2.resize(x,(int(W*s),int(H*s)),interpolation=cv2.INTER_AREA) if s<1 else x
     h,w=xs.shape[:2]; sg=max(1.0,w/120)
     Gb=cv2.GaussianBlur(xs[...,1],(0,0),sg); Bb=cv2.GaussianBlur(xs[...,2],(0,0),sg)
     if bgw is None: bgw=water_bg(xs)
@@ -227,7 +231,7 @@ def recover_green(x,P,wm=None):
 def grade(img_u8,cal,P=P0):
     H,W=img_u8.shape[:2]
     x=denoise(img_u8.astype(np.float32)/255,P)
-    wm=water_mask(x,P,cal.get('bgw'))
+    wm=water_mask(x,P,cal.get('bgw'),cal.get('_wm_t'))
     clipm=smoothstep(P['clipG']-0.04,P['clipG']+0.02,x[...,1])
     clipm=cv2.GaussianBlur(cv2.dilate(clipm,np.ones((5,5),np.uint8)),(0,0),max(1.0,W/800))
     xs=recover_green(x,P,wm) if P['hl_rec']>0 else x

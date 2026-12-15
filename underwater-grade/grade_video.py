@@ -16,6 +16,8 @@ VIDEO_LOOK = dict(exposure=0.85, veil_tint=1.0, split_c=0.035, split_sh_hue=205.
                   clarity=0.2, detail=0.06, water_target=225.0, water_ct=0.11, water_L=0.82, water_dn=0.0015, vib=0.3,
                   hl_rec=1.0, hl_max=1.4, hl_pop_cut=1.0)   # rebuild blown-out green from surviving blue
 
+WM_SIZE = (240, 136)   # stored water mask per frame (smoothed over time in calibrate)
+
 def probe(src):
     j = json.loads(subprocess.run(['ffprobe','-v','error','-show_streams','-of','json',src],capture_output=True,text=True).stdout)
     v = [s for s in j['streams'] if s['codec_type']=='video'][0]; a = [s for s in j['streams'] if s['codec_type']=='audio']
@@ -35,10 +37,16 @@ def smooth_log(x, sig): return np.exp(gaussian_filter1d(np.log(np.maximum(x,1e-6
 def calibrate(src, W, H, fps, P):
     """per-frame calibration on a 640px proxy, then smoothed over time so nothing pumps or flickers"""
     pw = 640; ph = int(round(H*pw/W/2))*2
-    cals = [reef.analyze(f, P) for f in frames(src, (pw, ph))]
+    cals, wms = [], []
+    for f in frames(src, (pw, ph)):
+        cals.append(reef.analyze(f, P)); x = f.astype(np.float32)/255
+        wms.append(cv2.resize(reef.water_mask(x, P, reef.water_bg(x)), WM_SIZE, interpolation=cv2.INTER_AREA))
     n = len(cals); s = fps/60
     wf = np.array([c['water_frac'] for c in cals])
     wfs = gaussian_filter1d(wf, 20*s, mode='nearest')   # haze brightness eases in as open water enters the frame
+    # water vs. distant hazy reef is a close call that can flip from one frame to the next, and the water is graded
+    # deeper than the haze, so decide it over neighbouring frames (each frame still snaps it to its own edges)
+    wmt = gaussian_filter1d(np.array(wms, np.float32), 10*s, axis=0, mode='nearest').astype(np.float16)
     # veil colour: from frames that show open water, interpolated across frames that don't
     hasA = np.array([c['A'] is not None for c in cals])
     if hasA.any():
@@ -60,7 +68,7 @@ def calibrate(src, W, H, fps, P):
     for i in range(n):
         out.append(dict(mR=m[i,0], mG=m[i,1], mB=m[i,2], bgw=float(bgw[i]), gain=gain[i].tolist(), black=black[i].tolist(),
                         A=None if A is None else A[i].tolist(), dehaze_w=float(dh[i]), water_frac=float(wf[i]), water_frac_s=float(wfs[i])))
-    return out, dict(prior=prior, water_frac=wf.tolist(), hasA=hasA.tolist())
+    return out, dict(prior=prior, water_frac=wf.tolist(), hasA=hasA.tolist()), wmt
 
 def motion(src, W, H):
     """frame-to-frame similarity motion (dx, dy, rotation) at half resolution"""
@@ -119,14 +127,17 @@ def stabilize(mot, W, H, fps, cfg):
     return corr, path
 
 G = {}
-def _init(W, H, zoom, corr, cals, P):
-    G.update(W=W, H=H, zoom=zoom, corr=corr, cals=cals, P=P)
+def _init(W, H, zoom, corr, cals, P, wmt):
+    G.update(W=W, H=H, zoom=zoom, corr=corr, cals=cals, P=P, wmt=wmt)
 def _work(args):
     i, buf = args; W, H = G['W'], G['H']
     f = np.frombuffer(buf, np.uint8).reshape(H, W, 3)
+    wm = cv2.resize(G['wmt'][min(i, len(G['wmt'])-1)].astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
     if G['corr'] is not None:
-        f = cv2.warpAffine(f, warp_matrix(W, H, G['zoom'], G['corr'][min(i, len(G['corr'])-1)]), (W, H), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT)
-    c = G['cals'][min(i, len(G['cals'])-1)]; P = dict(G['P'], dehaze=G['P']['dehaze']*c['dehaze_w'])
+        M = warp_matrix(W, H, G['zoom'], G['corr'][min(i, len(G['corr'])-1)])
+        f = cv2.warpAffine(f, M, (W, H), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT)
+        wm = cv2.warpAffine(wm, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)   # same framing as the frame
+    c = dict(G['cals'][min(i, len(G['cals'])-1)], _wm_t=wm); P = dict(G['P'], dehaze=G['P']['dehaze']*c['dehaze_w'])
     return reef.to_u8(reef.grade(f, c, P)).tobytes()
 
 def main():
@@ -135,7 +146,7 @@ def main():
     if len(sys.argv) > 3: cfg.update(json.loads(sys.argv[3]))
     W, H, fps, rate, has_audio = probe(src); P = dict(reef.P0, **VIDEO_LOOK, **cfg['grade'])
     t0 = time.time(); print(f'{W}x{H} @ {fps:g} fps, audio: {has_audio}', flush=True)
-    cals, info = calibrate(src, W, H, fps, P); n = len(cals)
+    cals, info, wmt = calibrate(src, W, H, fps, P); n = len(cals)
     print(f'calibrated {n} frames ({time.time()-t0:.0f}s); open water in {np.mean(np.array(info["water_frac"])>0.03)*100:.0f}% of frames', flush=True)
     corr = None
     if cfg['stabilize']:
@@ -157,7 +168,7 @@ def main():
             if len(b) < W*H*3: return
             yield i, b; i += 1
     k = 0
-    with Pool(4, initializer=_init, initargs=(W, H, cfg['zoom'], corr, cals, P)) as pool:
+    with Pool(4, initializer=_init, initargs=(W, H, cfg['zoom'], corr, cals, P, wmt)) as pool:
         for o in pool.imap(_work, gen(), chunksize=2):
             enc.stdin.write(o); k += 1
             if k % 60 == 0: print(f'  {k}/{n} frames, {time.time()-t0:.0f}s', flush=True)
