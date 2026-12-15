@@ -44,7 +44,7 @@ P0 = dict(
     pop_warm=0.9, pop_purple=0.3, pop_cmin=0.012, pop_cmax=0.20,
     vib=0.20, sat=1.0, haze_guard=0.85, far_r0=0.02, far_r1=0.08, ab_dn=0.7, ab_dn_r=0.0025, ab_dn_eps=1e-3,
     exposure=1.0, veil_tint=0.0, veil_pow=2.0, veil_L=0.70, split_c=0.0, split_sh_hue=225.0, split_hi_hue=75.0, split_hi_k=0.6, clarity=0.45, clarity_r=0.018, detail=0.15,
-    clipG=0.97, hl_rec=0.0, hl_max=1.8, hl_pop_cut=0.0, prop_k=0.8, clip_hue=305.0, clip_sig=55.0, clip_kill=1.0, video_wb_band=0.35,
+    clipG=0.97, hl_rec=0.0, hl_max=1.8, hl_pop_cut=0.0, hl_fill=0.0, prop_k=0.8, clip_hue=305.0, clip_sig=55.0, clip_kill=1.0, video_wb_band=0.35,
     vignette=0.10,
 )
 
@@ -278,6 +278,22 @@ def grade(img_u8,cal,P=P0):
     else: fa=fb=0
     kk=P['clip_kill']*ck; a=a*(1-kk)+kk*P['prop_k']*fa; b=b*(1-kk)+kk*P['prop_k']*fb
     C=np.hypot(a,b); h=np.degrees(np.arctan2(b,a))%360
+    if P['hl_fill']>0:
+        # green AND blue blown: no colour left to rebuild. Such spots are the brightest thing there, so they must not
+        # come out darker or greyer than the rebuilt sand around them: lift to the nearby bright level, take its colour
+        dc=smoothstep(P['clipG']-0.04,P['clipG'],x[...,1])*smoothstep(0.92,0.98,x[...,2])
+        dc=cv2.GaussianBlur(cv2.dilate(dc,np.ones((5,5),np.uint8)),(0,0),max(1.0,W/800))*(1-wv)
+        sm=(W//4,H//4)
+        vd=(1-dc)*smoothstep(0.80,0.92,L)*(1-smoothstep(0.03,0.07,C))     # bright, near-neutral, not blown: lit sand
+        vs=cv2.resize(vd,sm,interpolation=cv2.INTER_AREA)
+        qs=[cv2.resize(ch*vd,sm,interpolation=cv2.INTER_AREA) for ch in (L,a,b)]
+        est=None
+        for sg in (W/30,W/90,W/270):                       # coarse to fine, so a blown patch of any size is filled
+            bw=cv2.GaussianBlur(vs,(0,0),sg/4); e=np.stack([cv2.GaussianBlur(q,(0,0),sg/4) for q in qs],-1)/(bw[...,None]+1e-6)
+            est=e if est is None else est+smoothstep(0.02,0.15,bw)[...,None]*(e-est)
+        est=cv2.resize(est,(W,H)); kf=P['hl_fill']*dc
+        L=L+kf*np.maximum(est[...,0]-L,0); a=a+kf*(est[...,1]-a); b=b+kf*(est[...,2]-b)
+        C=np.hypot(a,b); h=np.degrees(np.arctan2(b,a))%360
     # haze guard: pale violet can only come from rebuilt red on top of blue veil (distant sand / water edge);
     # turn it toward the water blue. Real purple sponges and fans are darker and more saturated, so they are spared.
     near=smoothstep(0.02,0.15,cv2.GaussianBlur(wm,(0,0),W/25))          # close to open water / far haze

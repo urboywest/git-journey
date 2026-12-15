@@ -37,7 +37,9 @@ but strange in motion: rock goes bleached gray and the water looks like a painte
 
 It also rebuilds blown-out green from the blue that survived there (`hl_rec`), using the green/blue
 ratio of the same surface just outside the blown area. Without this, a blown-out yellow coral comes out
-with flat gray blotches. Areas where blue is blown out too, and open water, are left alone.
+with flat gray blotches. Areas where blue is blown out too, and open water, are left alone. Spots
+where both green and blue are blown out have no color left at all; they're lifted to the brightness and color of the lit
+sand around them (`hl_fill`), so they don't show up as gray holes.
 Video decides "open water vs. distant hazy reef" over neighboring frames (about 0.1 s), then snaps the result to
 each frame's own edges. That's a close call that can flip from frame to frame, and because the water is graded
 deeper than the haze, a flip shows up as a pulse.
