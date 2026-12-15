@@ -38,6 +38,7 @@ def calibrate(src, W, H, fps, P):
     cals = [reef.analyze(f, P) for f in frames(src, (pw, ph))]
     n = len(cals); s = fps/60
     wf = np.array([c['water_frac'] for c in cals])
+    wfs = gaussian_filter1d(wf, 20*s, mode='nearest')   # haze brightness eases in as open water enters the frame
     # veil colour: from frames that show open water, interpolated across frames that don't
     hasA = np.array([c['A'] is not None for c in cals])
     if hasA.any():
@@ -58,7 +59,7 @@ def calibrate(src, W, H, fps, P):
     out = []
     for i in range(n):
         out.append(dict(mR=m[i,0], mG=m[i,1], mB=m[i,2], bgw=float(bgw[i]), gain=gain[i].tolist(), black=black[i].tolist(),
-                        A=None if A is None else A[i].tolist(), dehaze_w=float(dh[i]), water_frac=float(wf[i])))
+                        A=None if A is None else A[i].tolist(), dehaze_w=float(dh[i]), water_frac=float(wf[i]), water_frac_s=float(wfs[i])))
     return out, dict(prior=prior, water_frac=wf.tolist(), hasA=hasA.tolist())
 
 def motion(src, W, H):

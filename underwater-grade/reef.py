@@ -243,7 +243,8 @@ def grade(img_u8,cal,P=P0):
         # the veil in front of distant reef IS water: give it the graded water's colour and brightness, by how much
         # veil there was (one combined weight with the open water, so nothing overlaps halfway at the edge)
         v=np.clip((1-tmap)/max(1-P['t_min'],1e-3),0,1); wx=1-(1-wv)*(1-P['veil_tint']*v**P['veil_pow'])
-        sw=wv>0.5; fw=float(smoothstep(0.005,0.04,sw.mean()))   # blend, so it never jumps as water enters the frame
+        sw=wv>0.5; wfr=cal.get('water_frac_s',sw.mean())      # video: water share smoothed over time
+        fw=float(smoothstep(0.005,0.04,wfr))                    # blend, so it never jumps as water enters the frame
         Lw=fw*(float(np.median(L[sw]))*P['water_L'] if sw.any() else P['veil_L'])+(1-fw)*P['veil_L']
         L=L+(wx-wv)*(Lw-L)
     # blend toward the target in a,b (not by hue rotation, which swings warm tones through purple)
