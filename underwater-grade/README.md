@@ -28,6 +28,18 @@ python3 grade_video.py clip.mov out.mp4 '{"bad": [[166,183]], "bad_y": 1008}'   
 Video: the calibration is computed per frame, then smoothed over time, so there's no pumping or flicker.
 Any resolution and frame rate work. Speed is about 1 s per 1080p frame on 4 cores.
 
+Video uses its own look (`VIDEO_LOOK` in `grade_video.py`). A fully neutral grade looks fine on a still
+but strange in motion: rock goes bleached gray and the water looks like a painted backdrop. So video:
+- is a little darker (`exposure`),
+- tints distant haze to match the graded water, so the reef fades into the blue instead of ending at a hard line (`veil_tint`),
+- adds cool shadows and warm highlights (`split_c`),
+- uses deeper water and softer sharpening.
+
+It also rebuilds blown-out green from the blue that survived there (`hl_rec`), using the green/blue
+ratio of the same surface just outside the blown area. Without this, a blown-out yellow coral comes out
+with flat gray blotches. Areas where blue is blown out too, and open water, are left alone.
+Any of these can be overridden: `'{"grade": {"exposure": 1.0}}'`.
+
 What it can't do: when the camera recorded no red at all (common past ~10 m), red is rebuilt from green.
 The result is plausible, not measured. Reds and oranges pop most in close-ups, where real red survived.
 

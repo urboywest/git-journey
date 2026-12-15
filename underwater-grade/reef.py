@@ -43,8 +43,8 @@ P0 = dict(
     water_target=238.0, water_ct=0.085, water_mix=0.75, water_L=0.93,
     pop_warm=0.9, pop_purple=0.3, pop_cmin=0.012, pop_cmax=0.20,
     vib=0.20, sat=1.0, haze_guard=0.85, far_r0=0.02, far_r1=0.08, ab_dn=0.7, ab_dn_r=0.0025, ab_dn_eps=1e-3,
-    clarity=0.45, clarity_r=0.018, detail=0.15,
-    clipG=0.97, prop_k=0.8, clip_hue=305.0, clip_sig=55.0, clip_kill=1.0, video_wb_band=0.35,
+    exposure=1.0, veil_tint=0.0, veil_pow=2.0, veil_L=0.70, split_c=0.0, split_sh_hue=225.0, split_hi_hue=75.0, split_hi_k=0.6, clarity=0.45, clarity_r=0.018, detail=0.15,
+    clipG=0.97, hl_rec=0.0, hl_max=1.8, hl_pop_cut=0.0, prop_k=0.8, clip_hue=305.0, clip_sig=55.0, clip_kill=1.0, video_wb_band=0.35,
     vignette=0.10,
 )
 
@@ -117,12 +117,13 @@ def dehaze(lin,A,wm,P):
         bright=smoothstep(P['dh_bright0'],P['dh_bright1'],guided(lum,l2s(lum).astype(np.float32),2*r,1e-3))
         t=np.maximum(t,P['dh_red_t']*smoothstep(P['dh_red0'],P['dh_red1'],ex)*bright)
     if s<1: t=cv2.resize(t,(W,H),interpolation=cv2.INTER_LINEAR)
-    t=np.clip(t,P['t_min'],1)
+    t=np.clip(t,P['t_min'],1); t_veil=t   # veil estimate before open water is spared (used to re-tint far haze)
     if P['dh_water_keep']>0:   # spare open water (veil + noise only), with an edge-aware mask so reef edges keep their veil removal
         g=(lin@LUMA).astype(np.float32); we=np.clip(guided(g,wm.astype(np.float32),max(2,W//200),1e-4),0,1)
         t=np.maximum(t,P['dh_water_keep']*smoothstep(0.5,0.9,we))
     t=t[...,None]
-    return np.maximum((lin-A*(1-t))/t,0)
+    J=np.maximum((lin-A*(1-t))/t,0)
+    return (J,t_veil) if P.get('_want_t') else J
 
 def rebuild(x,cal,P,wm):
     R,G,B=x[...,0],x[...,1],x[...,2]
@@ -134,10 +135,11 @@ def rebuild(x,cal,P,wm):
 
 def to_scene(x,cal,P,wm):
     """denoised sRGB float -> white-balanced linear scene (before black point)"""
-    lin=s2l(x)
+    lin=s2l(x); t=None
     if cal.get('A') is not None and P['dehaze']>0:
-        lin=dehaze(lin,np.array(cal['A'],np.float32),wm,P); x=l2s(np.minimum(lin,1))
-    return s2l(rebuild(x,cal,P,wm))
+        r=dehaze(lin,np.array(cal['A'],np.float32),wm,dict(P,_want_t=True)); lin,t=r; x=l2s(np.minimum(lin,P['hl_max'] if P['hl_rec']>0 else 1))
+    out=s2l(rebuild(x,cal,P,wm))
+    return (out,t) if P.get('_want_t') else out
 
 def analyze(img_u8,P=P0,valid=None):
     """img_u8: RGB uint8. valid: optional bool mask of usable pixels (excludes corrupt bars)."""
@@ -200,21 +202,52 @@ def tone(y,P):
     xs,ys=_LUTS[key]; return np.interp(y,xs,ys).astype(np.float32)
 
 _VIG={}
+def recover_green(x,P,wm=None):
+    """Rebuild green where the sensor clipped it, from the blue that survived there and the green/blue ratio of
+    the same surface just outside the clipped area (nearest first, coarser only where nothing is near).
+    Clipped green otherwise leaves flat, colourless plateaus: grey blotches in yellow coral, textureless sand."""
+    H,W=x.shape[:2]; l=np.maximum(s2l(x),0); G,B=l[...,1],l[...,2]+l[...,0]
+    cw=smoothstep(P['clipG']-0.05,P['clipG'],x[...,1])
+    cw=cw*(1-smoothstep(0.92,0.98,x[...,2]))               # blue clipped too: nothing left to rebuild from
+    if wm is not None: cw=cw*(1-wm)                         # open water is a flat colour, not a surface
+    don=(x[...,1]<P['clipG']-0.06)&(B>0.02)
+    wd=don*smoothstep(0.45,0.85,x[...,1])                   # bright unclipped pixels: the same surface, just short of clipping
+    lq=np.log((G+1e-3)/(B+1e-3))
+    sm=(W//4,H//4); ws=cv2.resize(wd.astype(np.float32),sm,interpolation=cv2.INTER_AREA)
+    qs=cv2.resize((lq*wd).astype(np.float32),sm,interpolation=cv2.INTER_AREA)
+    est=None
+    for sg in (W/30,W/90,W/270):                           # coarse to fine: the nearest surface wins where it has support
+        bw=cv2.GaussianBlur(ws,(0,0),sg/4); q=cv2.GaussianBlur(qs,(0,0),sg/4)/(bw+1e-6)
+        est=q if est is None else est+smoothstep(0.02,0.15,bw)*(q-est)
+    est=cv2.resize(est,(W,H),interpolation=cv2.INTER_LINEAR)
+    Gr=np.minimum(B*np.exp(est),P['hl_max'])
+    Gn=np.maximum(G,G+P['hl_rec']*cw*(Gr-G))
+    y=x.copy(); y[...,1]=l2s(Gn); return y
+
 def grade(img_u8,cal,P=P0):
     H,W=img_u8.shape[:2]
     x=denoise(img_u8.astype(np.float32)/255,P)
     wm=water_mask(x,P,cal.get('bgw'))
     clipm=smoothstep(P['clipG']-0.04,P['clipG']+0.02,x[...,1])
     clipm=cv2.GaussianBlur(cv2.dilate(clipm,np.ones((5,5),np.uint8)),(0,0),max(1.0,W/800))
-    lin=to_scene(x,cal,P,wm)*np.array(cal['gain'],np.float32)
+    xs=recover_green(x,P,wm) if P['hl_rec']>0 else x
+    lin,tmap=to_scene(xs,cal,dict(P,_want_t=True),wm)
+    lin=lin*np.array(cal['gain'],np.float32)*P['exposure']
     blk=np.array(cal['black'],np.float32)*P['black_amt']
     lin=np.maximum(lin,0); lin=lin*lin/(lin+blk+1e-6)*(1+blk/P['ref_Y'])
     ok=lin2ok(lin); L,a,b=ok[...,0],ok[...,1],ok[...,2]
     C=np.hypot(a,b); h=np.degrees(np.arctan2(b,a))%360
     # open water -> clean ocean blue; chroma eases off toward the bright surface haze
-    wv=wm*smoothstep(0.25,0.45,L)
+    wv=wm*smoothstep(0.25,0.45,L); wx=wv
+    if P['veil_tint']>0 and tmap is not None:
+        # the veil in front of distant reef IS water: give it the graded water's colour and brightness, by how much
+        # veil there was (one combined weight with the open water, so nothing overlaps halfway at the edge)
+        v=np.clip((1-tmap)/max(1-P['t_min'],1e-3),0,1); wx=1-(1-wv)*(1-P['veil_tint']*v**P['veil_pow'])
+        sw=wv>0.5; fw=float(smoothstep(0.005,0.04,sw.mean()))   # blend, so it never jumps as water enters the frame
+        Lw=fw*(float(np.median(L[sw]))*P['water_L'] if sw.any() else P['veil_L'])+(1-fw)*P['veil_L']
+        L=L+(wx-wv)*(Lw-L)
     # blend toward the target in a,b (not by hue rotation, which swings warm tones through purple)
-    Ct=P['water_ct']*(1-0.7*smoothstep(0.80,1.0,L)); ht=np.radians(P['water_target']); k=P['water_mix']*wv
+    Ct=P['water_ct']*(1-0.7*smoothstep(0.80,1.0,L)); ht=np.radians(P['water_target']); k=P['water_mix']*wx
     a=a+k*(Ct*np.cos(ht)-a); b=b+k*(Ct*np.sin(ht)-b)
     L=L*(1-(1-P['water_L'])*wv)
     C=np.hypot(a,b); h=np.degrees(np.arctan2(b,a))%360
@@ -253,10 +286,11 @@ def grade(img_u8,cal,P=P0):
     # reef pop: warm hues (sponges, coral, fish) and purples (sponges, sea fans); spare neutrals and already-vivid colour
     warm=np.exp(-0.5*(huedist(h,60.0)/50.0)**2); purp=np.exp(-0.5*(huedist(h,340.0)/30.0)**2)
     gate=smoothstep(P['pop_cmin'],3*P['pop_cmin'],C)*(1-smoothstep(0.5*P['pop_cmax'],P['pop_cmax'],C))*(1-ck)*(1-wv)
+    if P['hl_rec']>0: gate=gate*(1-P['hl_pop_cut']*clipm)        # recovered colour is an estimate: don't boost it further
     C=C*(1+gate*(P['pop_warm']*warm+P['pop_purple']*purp))
     C=C*(1+P['vib']*(1-smoothstep(0,0.12,C)))*P['sat']
     hr=np.radians(h); a=C*np.cos(hr); b=C*np.sin(hr)
-    nw=1-wv
+    nw=1-wx
     if P['water_dn']>0:                # open water is flat: smooth sensor/JPEG noise there, keep diver edges
         r=max(2,int(P['water_dn']*W))
         L=L+wv*(guided(L,L,r,2e-4)-L); a=a+wv*(guided(L,a.astype(np.float32),r,2e-4)-a); b=b+wv*(guided(L,b.astype(np.float32),r,2e-4)-b)
@@ -265,6 +299,10 @@ def grade(img_u8,cal,P=P0):
     if P['detail']>0:
         L=L+P['detail']*nw*(L-cv2.GaussianBlur(L,(0,0),max(1.0,W/1300)))
     L=tone(L,P)
+    if P['split_c']>0:   # keep some underwater feel: cool water tint in shadows and haze, warm sunlight on bright surfaces
+        wsh=(1-smoothstep(0.25,0.75,L))*(1-wv); whi=smoothstep(0.55,0.95,L)*(1-wv)
+        for hue,cc,wt in ((P['split_sh_hue'],P['split_c'],wsh),(P['split_hi_hue'],P['split_c']*P['split_hi_k'],whi)):
+            hr=np.radians(hue); a=a+wt*cc*np.cos(hr); b=b+wt*cc*np.sin(hr)
     out=ok2lin(np.stack([L,a,b],-1))
     if P['vignette']>0:
         key=(H,W,P['vignette'])

@@ -10,6 +10,12 @@ from multiprocessing import Pool
 from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import reef
 
+# Video look: a fully neutral grade reads as bleached rock on a painted backdrop in motion, so video keeps some
+# underwater feel: a touch darker, cool shadows / warm highlights, deeper water, and far haze painted as water
+VIDEO_LOOK = dict(exposure=0.85, veil_tint=1.0, split_c=0.035, split_sh_hue=205.0, split_hi_hue=85.0, split_hi_k=0.3,
+                  clarity=0.2, detail=0.06, water_target=225.0, water_ct=0.11, water_L=0.82, water_dn=0.0015, vib=0.3,
+                  hl_rec=1.0, hl_max=1.4, hl_pop_cut=1.0)   # rebuild blown-out green from surviving blue
+
 def probe(src):
     j = json.loads(subprocess.run(['ffprobe','-v','error','-show_streams','-of','json',src],capture_output=True,text=True).stdout)
     v = [s for s in j['streams'] if s['codec_type']=='video'][0]; a = [s for s in j['streams'] if s['codec_type']=='audio']
@@ -126,7 +132,7 @@ def main():
     src, out = sys.argv[1], sys.argv[2]
     cfg = dict(zoom=1.14, sigma=4, rot_sigma=5, max_rot=1.2, bad=[], bad_y=None, stabilize=True, crf=15, grade={})
     if len(sys.argv) > 3: cfg.update(json.loads(sys.argv[3]))
-    W, H, fps, rate, has_audio = probe(src); P = dict(reef.P0, **cfg['grade'])
+    W, H, fps, rate, has_audio = probe(src); P = dict(reef.P0, **VIDEO_LOOK, **cfg['grade'])
     t0 = time.time(); print(f'{W}x{H} @ {fps:g} fps, audio: {has_audio}', flush=True)
     cals, info = calibrate(src, W, H, fps, P); n = len(cals)
     print(f'calibrated {n} frames ({time.time()-t0:.0f}s); open water in {np.mean(np.array(info["water_frac"])>0.03)*100:.0f}% of frames', flush=True)
