@@ -44,7 +44,7 @@ P0 = dict(
     pop_warm=0.9, pop_purple=0.3, pop_cmin=0.012, pop_cmax=0.20,
     vib=0.20, sat=1.0, haze_guard=0.85, far_r0=0.02, far_r1=0.08, ab_dn=0.7, ab_dn_r=0.0025, ab_dn_eps=1e-3,
     exposure=1.0, veil_tint=0.0, veil_pow=2.0, veil_L=0.70, split_c=0.0, split_sh_hue=225.0, split_hi_hue=75.0, split_hi_k=0.6, clarity=0.45, clarity_r=0.018, detail=0.15,
-    clipG=0.97, hl_rec=0.0, hl_max=1.8, hl_pop_cut=0.0, hl_fill=0.0, prop_k=0.8, clip_hue=305.0, clip_sig=55.0, clip_kill=1.0, video_wb_band=0.35,
+    clipG=0.97, hl_rec=0.0, hl_max=1.8, hl_pop_cut=0.0, hl_fill=0.0, wg_dL=0.0, wg_span=0.45, wg_dh=0.0, wg_dc=0.0, prop_k=0.8, clip_hue=305.0, clip_sig=55.0, clip_kill=1.0, video_wb_band=0.35,
     vignette=0.10,
 )
 
@@ -253,8 +253,18 @@ def grade(img_u8,cal,P=P0):
         L=L+(wx-wv)*(Lw-L)
     # blend toward the target in a,b (not by hue rotation, which swings warm tones through purple)
     Ct=P['water_ct']*(1-0.7*smoothstep(0.80,1.0,L)); ht=np.radians(P['water_target']); k=P['water_mix']*wx
+    if P['wg_dL']>0:
+        # open water is not one flat colour: it gets lighter and a little more cyan toward the surface. Measure how far
+        # above the reef line each pixel is (water below it in its column) and grade along that, so the gradient
+        # follows the reef line as the camera tilts. (A clipped source has no water detail to keep, so this matters.)
+        sq=(max(8,W//8),max(8,H//8)); wq=cv2.resize(wv.astype(np.float32),sq,interpolation=cv2.INTER_AREA)
+        dq=np.flipud(np.cumsum(np.flipud(wq),0))/sq[1]
+        dq=cv2.GaussianBlur(dq,(0,0),sq[0]/12)
+        gw=cv2.resize(smoothstep(0,P['wg_span'],dq),(W,H)).astype(np.float32)
+        ht=np.radians(P['water_target']-P['wg_dh']*gw); Ct=Ct+P['wg_dc']*gw
     a=a+k*(Ct*np.cos(ht)-a); b=b+k*(Ct*np.sin(ht)-b)
     L=L*(1-(1-P['water_L'])*wv)
+    if P['wg_dL']>0: L=L+wx*P['wg_dL']*gw
     C=np.hypot(a,b); h=np.degrees(np.arctan2(b,a))%360
     # chroma noise: smooth a,b along the luminance edges (JPEG 4:2:2 blocks get amplified by the rebuild)
     if P['ab_dn']>0:

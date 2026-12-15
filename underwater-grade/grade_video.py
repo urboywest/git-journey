@@ -13,7 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import reef
 # Video look: a fully neutral grade reads as bleached rock on a painted backdrop in motion, so video keeps some
 # underwater feel: a touch darker, cool shadows / warm highlights, deeper water, and far haze painted as water
 VIDEO_LOOK = dict(exposure=0.85, veil_tint=1.0, split_c=0.035, split_sh_hue=205.0, split_hi_hue=85.0, split_hi_k=0.3,
-                  clarity=0.2, detail=0.06, water_target=225.0, water_ct=0.11, water_L=0.82, water_dn=0.0015, vib=0.3,
+                  clarity=0.2, detail=0.06, water_target=232.0, water_ct=0.11, water_L=0.87, water_dn=0.0015, vib=0.3,
+                  veil_pow=1.5, wg_dL=0.10, wg_dh=12.0,   # water: lighter and more cyan toward the surface, deeper at the reef line
                   hl_rec=1.0, hl_max=1.4, hl_pop_cut=1.0, hl_fill=1.0)   # rebuild blown-out green from surviving blue
 
 WM_SIZE = (240, 136)   # stored water mask per frame (smoothed over time in calibrate)

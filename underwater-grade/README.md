@@ -33,7 +33,11 @@ but strange in motion: rock goes bleached gray and the water looks like a painte
 - is a little darker (`exposure`),
 - tints distant haze to match the graded water, so the reef fades into the blue instead of ending at a hard line (`veil_tint`),
 - adds cool shadows and warm highlights (`split_c`),
-- uses deeper water and softer sharpening.
+- uses softer sharpening,
+- grades open water as a gradient instead of one flat color: lighter and a little more cyan toward the surface,
+  deeper at the reef line. The gradient is measured from the reef line, so it follows camera tilts (`wg_dL`, `wg_dh`).
+  This matters most when the camera blew the water out to pure cyan: there's no water detail left to keep, and a flat fill
+  looks like a painted wall.
 
 It also rebuilds blown-out green from the blue that survived there (`hl_rec`), using the green/blue
 ratio of the same surface just outside the blown area. Without this, a blown-out yellow coral comes out
